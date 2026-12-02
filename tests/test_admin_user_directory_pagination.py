@@ -15,8 +15,8 @@ def make_rows(prefix, count, name_key, extra):
 
 @pytest.mark.parametrize('width', [390, 1280])
 def test_user_directory_search_and_pagination_cover_entire_authorized_lists(browser_page, width):
-    browser_page[0].set_viewport_size({'width': width, 'height': 900})
-    page = admin(browser_page)
+    page = browser_page[0]
+    page.set_viewport_size({'width': width, 'height': 900})
     residents = make_rows('Resident', 31, 'owner_name', lambda n: {
         'house_id': f'HH-{n:03d}', 'account_number': f'RES-{n:03d}',
         'meter_id': f'METER-{n:03d}', 'purok': f'Purok {(n % 8) + 1}'
@@ -30,12 +30,25 @@ def test_user_directory_search_and_pagination_cover_entire_authorized_lists(brow
         'purok_name': f'Purok {(n % 8) + 1}', 'account_status': 'pending',
         'account_number': f'APP-{n:03d}', 'resident_id': f'APP-{n:03d}'
     })
-    page.evaluate("""([residents, workers, registrations]) => {
-      renderedDirectoryData = null;
-      renderDirectory({households: residents, workers, puroks: ['Purok 1']});
-      directoryView.registrations.records = registrations;
-      renderRegistrations();
-    }""", [residents, workers, registrations])
+    # Supply the fixture through the same authorized requests used on login
+    # and refresh. A real refresh can otherwise overwrite injected DOM data.
+    def directory_data(route):
+        response = route.fetch()
+        assert response.ok
+        body = response.json()
+        body.update(households=residents, workers=workers)
+        route.fulfill(response=response, json=body)
+
+    def registration_data(route):
+        response = route.fetch()
+        assert response.ok
+        body = response.json()
+        body['registrations'] = registrations
+        route.fulfill(response=response, json=body)
+
+    page.route('**/api/all-data*', directory_data)
+    page.route('**/api/residents/registrations', registration_data)
+    admin(browser_page)
 
     for section, tbody, search, page_size, previous, next_button, summary, target in [
         ('resident', '#resident-tbody', '#resident-directory-search', '#resident-directory-page-size', '#resident-directory-prev', '#resident-directory-next', '#resident-directory-summary', '031'),

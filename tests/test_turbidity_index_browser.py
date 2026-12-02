@@ -43,11 +43,11 @@ def test_index_clear_cloudy_return_invalid_and_polling(ui_page, role, width):
         expect(page.locator(status)).to_have_text(state)
         expect(page.locator(level)).to_have_text('78%')
         expect(page.locator(tank)).to_have_attribute('aria-valuenow','78')
-        expect(page.locator(tds)).to_have_text('Awaiting data' if role=='admin' else 'N/A')
+        expect(page.locator(tds)).to_have_text('Unavailable' if role=='admin' else 'N/A')
     ingest(.830, turbidity_raw_adc=4095, turbidity_signal_valid=False, turbidity_index=None)
     advance()
     expect(page.locator(turb)).to_have_text('Unavailable' if role == 'admin' else 'N/A')
-    expect(page.locator(status)).to_have_text('Unavailable')
+    expect(page.locator(status)).to_have_text('Invalid sample' if role == 'admin' else 'Unavailable')
     expect(page.locator(level)).to_have_text('78%')
     # Historical/unverified NTU must never be relabeled as a local index.
     assert page.request.post(origin+'/api/iot/telemetry', headers=DEVICE,
@@ -70,13 +70,13 @@ def test_index_clear_cloudy_return_invalid_and_polling(ui_page, role, width):
     if output:
         Path(output).mkdir(parents=True, exist_ok=True)
         card.screenshot(path=str(Path(output)/f'index-{role}-{width}.png'))
-    # Stale cached index becomes unavailable while the original session survives.
+    # Admin labels its retained value as stale. Mobile continues to hide it.
     page.route('**/api/all-data*',lambda route:route.abort())
     page.route('**/api/iot/latest*',lambda route:route.abort())
     # set_fixed_time freezes Date.now even as timers advance; explicitly age the
     # wall clock so this is a real stale-cache check rather than a frozen date.
     page.clock.set_fixed_time(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=123))
     page.clock.fast_forward(121000)
-    expect(page.locator(turb)).to_have_text('Awaiting data' if role == 'admin' else 'N/A')
-    expect(page.locator(status)).to_have_text('Awaiting data' if role == 'admin' else 'Unavailable')
+    expect(page.locator(turb)).to_have_text('0.00' if role == 'admin' else 'N/A')
+    expect(page.locator(status)).to_have_text('Stale' if role == 'admin' else 'Unavailable')
     assert errors == []

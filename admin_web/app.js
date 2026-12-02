@@ -84,6 +84,9 @@ let globalData = {
   paymentSettings: {},
   residentReports: []
 };
+let latestReservoirAssets = {};
+let adminDataRequestFailed = false;
+const lastKnownIndexes = {turbidity: null, tds: null};
 let charts = { collections: null, quality: null };
 let loginAttemptGeneration = 0;
 let loginController = null;
@@ -322,6 +325,10 @@ function clearAdminSession(message = '', preserveStoredToken = false) {
     paymentSettings: {},
     residentReports: [], puroks: [], billingConfig: {}, centralAssets: {}
   };
+
+  lastKnownIndexes.turbidity = null;
+  lastKnownIndexes.tds = null;
+  adminDataRequestFailed = false;
 
   // 3. Clear sensitive dashboard tables from DOM
   const tables = [
@@ -642,6 +649,8 @@ let currentFetchController = null;
 let isFetchingData = false;
 
 function showAdminDataError() {
+  adminDataRequestFailed = true;
+  if (jwtToken) renderReservoir(latestReservoirAssets);
   const message = hasAdminData
     ? 'Admin data could not refresh. Displayed data may be out of date. Please retry.'
     : 'Admin data could not load. Please retry.';
@@ -706,6 +715,7 @@ async function fetchData(silent = false) {
         throw new Error('Invalid Admin data response');
       }
       globalData = data;
+      adminDataRequestFailed = false;
       if (data.adminIdentity?.role === 'admin' && typeof data.adminIdentity.username === 'string') {
         document.getElementById('auth-name').textContent = data.adminIdentity.username;
       }
@@ -928,8 +938,6 @@ function renderCharts(data) {
   for (const [id, key, unit] of [['summary-level','main_tank_level','%']]) {
     renderTelemetryValue(id, ca, key, unit);
   }
-  renderTurbidityIndex(ca);
-  renderTdsIndex(ca);
 }
 
 function directoryMatches(record, fields, query) {
@@ -1931,14 +1939,19 @@ function renderTelemetryValue(id, data, key, unit) {
     typeof value === 'number' && Number.isFinite(value) ? String(value) + unit : 'Awaiting data';
 }
 function renderReservoir(data) {
+  latestReservoirAssets = data;
   const freshness = WaterHallDisplay.telemetryFreshness(data);
   for (const [id, key, unit] of [['admin-water-level', 'main_tank_level', '%'], ['summary-level', 'main_tank_level', '%']]) {
     renderTelemetryValue(id, data, key, unit);
   }
-  renderTurbidityIndex(data);
-  renderTdsIndex(data);
+  renderAdminIndex(data, freshness, 'turbidity', WaterHallDisplay.turbidityIndexState(data));
+  renderAdminIndex(data, freshness, 'tds', WaterHallDisplay.tdsIndexState(data));
   document.getElementById('admin-reading-time').textContent = WaterHallDisplay.formatTimestamp(data.last_updated);
-  const message = freshness.fresh ? 'Current sensor readings.' : freshness.hasReading ? 'IoT offline.' : 'Awaiting sensor readings.';
+  const hasLastKnownIndex = lastKnownIndexes.turbidity || lastKnownIndexes.tds;
+  const message = adminDataRequestFailed && hasLastKnownIndex
+    ? 'Admin update failed; showing last known telemetry.'
+    : freshness.fresh ? 'Current sensor readings.'
+    : freshness.hasReading ? 'Telemetry is stale.' : 'Awaiting sensor readings.';
   document.getElementById('admin-telemetry-freshness').textContent = message;
   document.getElementById('summary-telemetry-freshness').textContent = message +
     (freshness.hasReading ? ' Last reading: ' + WaterHallDisplay.formatTimestamp(data.last_updated) : '');
@@ -1946,34 +1959,31 @@ function renderReservoir(data) {
   WaterHallDisplay.renderTank('summary-water-tank', data.main_tank_level, freshness.fresh);
 }
 
-let latestTurbidityAssets = {};
 setInterval(() => {
-  if (jwtToken) renderReservoir(latestTurbidityAssets);
+  if (jwtToken) renderReservoir(latestReservoirAssets);
 }, 1000); // Display-only expiry; existing API polling cadence is unchanged.
-function renderTdsIndex(data) {
-  const state = WaterHallDisplay.tdsIndexState(data);
-  for (const id of ['admin-tds', 'summary-tds']) {
-    document.getElementById(id).textContent = state.value === null ? 'Awaiting data' : state.value.toFixed(2);
+
+function renderAdminIndex(data, freshness, sensor, live) {
+  if (live.value !== null && !adminDataRequestFailed) {
+    lastKnownIndexes[sensor] = {value: live.value, last_updated: data.last_updated ?? data.recorded_at};
   }
-  for (const id of ['admin-tds-status', 'summary-tds-status']) {
-    const element = document.getElementById(id);
-    element.textContent = state.status;
-    element.style.color = state.status === 'Elevated' ? 'var(--alert-red)' : 'var(--text-muted)';
+  const cached = lastKnownIndexes[sensor];
+  let value = live.value;
+  let status = live.status;
+  if (cached && (adminDataRequestFailed || (!freshness.fresh && freshness.hasReading))) {
+    value = cached.value;
+    status = WaterHallDisplay.telemetryFreshness(cached).fresh ? 'Last known' : 'Stale';
+  } else if (value === null) {
+    status = freshness.fresh ? 'Invalid sample' : freshness.hasReading ? 'Stale' : 'Awaiting data';
   }
-}
-function renderTurbidityIndex(data, remember = true) {
-  if (remember) latestTurbidityAssets = data;
-  const state = WaterHallDisplay.turbidityIndexState(data);
-  const fresh = WaterHallDisplay.telemetryFreshness(data).fresh;
-  for (const id of ['admin-turbidity', 'summary-turbidity']) {
-    document.getElementById(id).textContent = state.value === null ? (fresh ? 'Unavailable' : 'Awaiting data') : state.value.toFixed(2);
-  }
-  for (const id of ['admin-turbidity-status', 'summary-turbidity-status']) {
-    const element = document.getElementById(id);
-    if (element) {
-      element.textContent = fresh ? state.status : 'Awaiting data';
-      element.style.color = state.status === 'Elevated' ? 'var(--alert-red)' : 'var(--text-muted)';
-    }
+  const reading = value === null
+    ? (freshness.fresh ? 'Unavailable' : 'Awaiting data')
+    : value.toFixed(2);
+  for (const prefix of ['admin', 'summary']) {
+    document.getElementById(prefix + '-' + sensor).textContent = reading;
+    const element = document.getElementById(prefix + '-' + sensor + '-status');
+    element.textContent = status;
+    element.style.color = status === 'Elevated' ? 'var(--alert-red)' : 'var(--text-muted)';
   }
 }
 document.getElementById('billing-config-form').addEventListener('submit', async event => {

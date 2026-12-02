@@ -73,7 +73,7 @@ def test_tank_levels_numeric_and_null_tds_through_existing_poll(ui_page, role, w
         page.clock.fast_forward(60000)
         expect(page.locator(level)).to_have_text(f'{percent}%')
         expect(page.locator(turb)).to_have_text('2.31')
-        expect(page.locator(tds)).to_have_text('Awaiting data' if role == 'admin' else 'N/A')
+        expect(page.locator(tds)).to_have_text('Unavailable' if role == 'admin' else 'N/A')
         expect(page.locator(tank)).to_have_attribute('aria-valuenow', str(percent))
         ratio = page.locator(tank).evaluate('e => e.querySelector(".tank-water").getBoundingClientRect().height / e.clientHeight')
         assert abs(ratio - percent / 100) < 0.015
@@ -93,7 +93,7 @@ def test_tank_levels_numeric_and_null_tds_through_existing_poll(ui_page, role, w
         page.clock.set_fixed_time(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=2))
         page.clock.fast_forward(60000)
         # Legacy numeric ppm stays valid in storage but is never relabeled as an index.
-        expect(page.locator(tds)).to_have_text('Awaiting data' if role == 'admin' else 'N/A')
+        expect(page.locator(tds)).to_have_text('Unavailable' if role == 'admin' else 'N/A')
     assert errors == []
 
 

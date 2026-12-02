@@ -13,18 +13,28 @@ from backend import turbidity_index as index
 pytestmark = pytest.mark.skipif(os.getenv('RUN_BROWSER_TESTS') != '1', reason='Opt-in Chrome')
 
 
-def assert_snapshot(page, role, assets, fresh):
+def assert_snapshot(page, role, assets, fresh, admin_cached=None):
     level, turb, tds, tank = selectors(role)
     unavailable = 'Awaiting data' if role == 'admin' else 'N/A'
     numeric_level = fresh and isinstance(assets.get('main_tank_level'), (int, float))
     numeric_tds = fresh and isinstance(assets.get('tds_index'), (int, float)) and assets.get('tds_index_status') in ('Normal', 'Elevated')
     numeric_index = fresh and assets.get('turbidity_index') is not None and assets.get('turbidity_index_status') in ('Normal', 'Elevated')
     expect(page.locator(level)).to_have_text(f"{assets['main_tank_level']}%" if numeric_level else unavailable)
-    expect(page.locator(tds)).to_have_text(f"{assets['tds_index']:.2f}" if numeric_tds else unavailable)
-    expect(page.locator(turb)).to_have_text(f"{assets['turbidity_index']:.2f}" if numeric_index else
-        'Unavailable' if role == 'admin' and fresh else unavailable)
-    state = assets['turbidity_index_status'] if numeric_index else 'Awaiting data' if role == 'admin' and not fresh else 'Unavailable'
-    expect(page.locator('#admin-turbidity-status' if role == 'admin' else f'#{role}-safety-status')).to_have_text(state)
+    if role == 'admin':
+        for sensor, locator, valid in [('tds', tds, numeric_tds), ('turbidity', turb, numeric_index)]:
+            if valid:
+                reading, state = f"{assets[f'{sensor}_index']:.2f}", assets[f'{sensor}_index_status']
+            elif fresh:
+                reading, state = 'Unavailable', 'Invalid sample'
+            else:
+                reading, state = (admin_cached or {}).get(sensor, ('Awaiting data', 'Stale'))
+            expect(page.locator(locator)).to_have_text(reading)
+            expect(page.locator(f'#admin-{sensor}-status')).to_have_text(state)
+    else:
+        expect(page.locator(tds)).to_have_text(f"{assets['tds_index']:.2f}" if numeric_tds else unavailable)
+        expect(page.locator(turb)).to_have_text(f"{assets['turbidity_index']:.2f}" if numeric_index else unavailable)
+        state = assets['turbidity_index_status'] if numeric_index else 'Unavailable'
+        expect(page.locator(f'#{role}-safety-status')).to_have_text(state)
     tanks = [tank, '#summary-water-tank'] if role == 'admin' else [tank]
     for target in tanks:
         if numeric_level:
@@ -71,7 +81,7 @@ def test_timestamp_boundaries_partial_nulls_and_unavailable_state(ui_page, role)
         ('invalid index', {'turbidity_index': None, 'turbidity_index_status': 'Unavailable'}, True),
         ('all null', {'main_tank_level': None, 'turbidity_index': None, 'turbidity_index_status': 'Unavailable'}, True),
         ('numeric TDS index zero remains valid', {'tds_index': 0, 'tds_index_status': 'Normal'}, True),
-        ('stale numeric TDS index is hidden', {'tds_index': 10, 'tds_index_status': 'Elevated', 'last_updated': (now-datetime.timedelta(seconds=61)).isoformat()}, False),
+        ('stale incoming TDS does not replace the last valid value', {'tds_index': 10, 'tds_index_status': 'Elevated', 'last_updated': (now-datetime.timedelta(seconds=61)).isoformat()}, False),
         ('fresh recovery with null TDS', {}, True),
     ]
     for name, changes, fresh in cases:
@@ -79,7 +89,12 @@ def test_timestamp_boundaries_partial_nulls_and_unavailable_state(ui_page, role)
         with page.expect_response(lambda response: '/api/all-data' in response.url and response.request.method == 'GET') as fetched:
             page.clock.fast_forward(60000)
         fetched.value.finished()
-        assert_snapshot(page, role, current, fresh)
+        # The fixed clock keeps the last accepted sample within 60 seconds
+        # even when the incoming sample's timestamp is unusable.
+        admin_cached = {'turbidity': ('8.25', 'Last known')}
+        if 'stale incoming TDS' in name:
+            admin_cached['tds'] = ('0.00', 'Last known')
+        assert_snapshot(page, role, current, fresh, admin_cached)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), name
     assert errors == []
 
@@ -108,8 +123,12 @@ def test_cached_data_expires_without_poll_and_recovers_on_existing_poll(ui_page,
     previous_date = page.locator(date).inner_text()
     page.route('**/api/all-data*', lambda route: route.abort())
     page.clock.fast_forward(61000)
-    assert_snapshot(page, role, assets, False)
-    expect(page.locator('#admin-telemetry-freshness' if role == 'admin' else f'#{role}-telemetry-freshness')).to_have_text('IoT offline.')
+    assert_snapshot(page, role, assets, False, {'turbidity': ('10.00', 'Stale')})
+    if role == 'admin':
+        expect(page.locator('#admin-telemetry-freshness')).to_have_text(
+            'Admin update failed; showing last known telemetry.')
+    else:
+        expect(page.locator(f'#{role}-telemetry-freshness')).to_have_text('IoT offline.')
     expect(page.locator(date)).to_have_text(previous_date)
     assert page.evaluate('jwtToken !== null' if role == 'admin' else "localStorage.getItem('waterhall_jwt') !== null")
     with get_db() as db:
